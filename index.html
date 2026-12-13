@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Organizer · Events</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-in">
+      <a class="brand" href="index.html" data-app-name>Event Check-in</a>
+      <div class="userbox hidden" id="userBox">
+        <span id="userName" class="hide-sm"></span>
+        <button class="btn ghost sm" id="logoutBtn">Log out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div id="loading" class="spinner"></div>
+
+    <!-- LOGIN / SIGN UP -->
+    <section id="authView" class="hidden">
+      <div class="wrap narrow" style="padding:0">
+        <div class="hero"><h1>Organizer access</h1><p class="muted">Create events, share registration links and check people in.</p></div>
+        <div class="card">
+          <div class="tabs">
+            <button class="active" data-auth="login">Log in</button>
+            <button data-auth="signup">Create account</button>
+          </div>
+          <form id="loginForm">
+            <label for="liEmail">Email</label>
+            <input id="liEmail" type="email" autocomplete="email" required>
+            <label for="liPass">Password</label>
+            <input id="liPass" type="password" autocomplete="current-password" required>
+            <div class="form-error hidden" id="liErr"></div>
+            <button class="btn block" id="liBtn">Log in</button>
+          </form>
+          <form id="signupForm" class="hidden">
+            <label for="suName">Your name</label>
+            <input id="suName" type="text" autocomplete="name" required>
+            <label for="suEmail">Email</label>
+            <input id="suEmail" type="email" autocomplete="email" required>
+            <div class="hint">If someone added you to their event team, use the same email they added.</div>
+            <label for="suPass">Password <span class="opt">(at least 6 characters)</span></label>
+            <input id="suPass" type="password" autocomplete="new-password" minlength="6" required>
+            <div id="codeBox" class="hidden">
+              <label for="suCode">Sign-up code</label>
+              <input id="suCode" type="text" autocomplete="off">
+              <div class="hint">Ask the administrator for this code.</div>
+            </div>
+            <div class="form-error hidden" id="suErr"></div>
+            <button class="btn block" id="suBtn">Create account</button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- DASHBOARD -->
+    <section id="dashView" class="hidden">
+      <div class="row-between">
+        <div><h1>Your events</h1><p class="muted" style="margin:0">Events you created, and events where you're on the team.</p></div>
+        <button class="btn" id="newBtn">+ New event</button>
+      </div>
+
+      <form id="newForm" class="card hidden">
+        <h2>New event</h2>
+        <label for="nTitle">Event title</label>
+        <input id="nTitle" type="text" required placeholder="e.g. Youth Conference 2027">
+        <div class="grid" style="gap:0 14px">
+          <div><label for="nDate">Date and time</label><input id="nDate" type="datetime-local"></div>
+          <div><label for="nVenue">Venue</label><input id="nVenue" type="text"></div>
+        </div>
+        <label for="nDesc">Description <span class="opt">(optional)</span></label>
+        <textarea id="nDesc"></textarea>
+        <label class="check"><input type="checkbox" id="nStream"> This event will also be streamed online</label>
+        <div id="nStreamBox" class="hidden">
+          <label for="nStreamLink">Stream link <span class="opt">(optional, sent to people who choose online)</span></label>
+          <input id="nStreamLink" type="url" placeholder="https://youtube.com/live/…">
+        </div>
+        <div class="form-error hidden" id="nErr"></div>
+        <div class="row" style="margin-top:18px">
+          <button class="btn" id="nBtn">Create event</button>
+          <button class="btn ghost" type="button" id="nCancel">Cancel</button>
+        </div>
+      </form>
+
+      <div id="eventsList" class="grid"></div>
+    </section>
+  </main>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+  <script>
+  (function () {
+    const $ = id => document.getElementById(id);
+    const views = ['loading', 'authView', 'dashView'];
+    const show = id => views.forEach(v => $(v).classList.toggle('hidden', v !== id));
+
+    function err(id, msg) { const el = $(id); el.textContent = msg || ''; el.classList.toggle('hidden', !msg); }
+
+    function afterLogin() {
+      const next = App.param('next');
+      if (next && /^(event|checkin)\.html\?e=[a-z0-9]+$/.test(next)) { location.href = next; return; }
+      start();
+    }
+
+    // auth tabs
+    document.querySelectorAll('[data-auth]').forEach(b => b.addEventListener('click', () => {
+      document.querySelectorAll('[data-auth]').forEach(x => x.classList.toggle('active', x === b));
+      $('loginForm').classList.toggle('hidden', b.dataset.auth !== 'login');
+      $('signupForm').classList.toggle('hidden', b.dataset.auth !== 'signup');
+    }));
+
+    $('loginForm').addEventListener('submit', async e => {
+      e.preventDefault(); err('liErr');
+      App.busy($('liBtn'), true, 'Logging in…');
+      try {
+        const s = await App.call('login', { email: $('liEmail').value, password: $('liPass').value });
+        App.setSession(s); afterLogin();
+      } catch (ex) { err('liErr', ex.message); }
+      finally { App.busy($('liBtn'), false); }
+    });
+
+    $('signupForm').addEventListener('submit', async e => {
+      e.preventDefault(); err('suErr');
+      App.busy($('suBtn'), true, 'Creating account…');
+      try {
+        const s = await App.call('signup', {
+          name: $('suName').value, email: $('suEmail').value, password: $('suPass').value, signupCode: $('suCode').value
+        });
+        App.setSession(s); afterLogin();
+      } catch (ex) { err('suErr', ex.message); }
+      finally { App.busy($('suBtn'), false); }
+    });
+
+    $('logoutBtn').addEventListener('click', async () => {
+      try { await App.call('logout', {}, { auth: true }); } catch (e) {}
+      App.clearSession(); location.href = 'index.html';
+    });
+
+    // new event
+    $('newBtn').addEventListener('click', () => { $('newForm').classList.remove('hidden'); $('nTitle').focus(); });
+    $('nCancel').addEventListener('click', () => { $('newForm').reset(); $('newForm').classList.add('hidden'); $('nStreamBox').classList.add('hidden'); });
+    $('nStream').addEventListener('change', () => $('nStreamBox').classList.toggle('hidden', !$('nStream').checked));
+    $('newForm').addEventListener('submit', async e => {
+      e.preventDefault(); err('nErr');
+      App.busy($('nBtn'), true, 'Creating…');
+      try {
+        const ev = await App.call('createEvent', {
+          title: $('nTitle').value, date: $('nDate').value, venue: $('nVenue').value,
+          description: $('nDesc').value, streaming: $('nStream').checked, stream_link: $('nStreamLink').value
+        }, { auth: true });
+        location.href = App.url('event.html', { e: ev.event_id });
+      } catch (ex) { err('nErr', ex.message); App.busy($('nBtn'), false); }
+    });
+
+    function render(events) {
+      const list = $('eventsList');
+      if (!events.length) {
+        list.innerHTML = '<div class="card empty" style="grid-column:1/-1"><h2>No events yet</h2><p>Create your first event to get a registration link.</p></div>';
+        return;
+      }
+      list.innerHTML = events.map(ev => `
+        <a class="card event-card" href="${App.url('event.html', { e: ev.event_id })}">
+          <div class="row">
+            <span class="chip ${ev.status}">${ev.status === 'open' ? 'Registration open' : 'Closed'}</span>
+            ${ev.role === 'owner' ? '<span class="chip owner">Owner</span>' : '<span class="chip">Validator</span>'}
+            ${ev.streaming ? '<span class="chip stream">Streaming</span>' : ''}
+          </div>
+          <h3>${App.esc(ev.title)}</h3>
+          <div class="muted small">${App.esc(App.fmtDate(ev.date) || 'No date set')}${ev.venue ? ' · ' + App.esc(ev.venue) : ''}</div>
+          <div class="nums">
+            <div><b>${ev.stats.registered}</b><span>Registered</span></div>
+            <div><b>${ev.stats.present}</b><span>Checked in</span></div>
+            ${ev.streaming ? `<div><b>${ev.stats.stream}</b><span>Online</span></div>` : ''}
+          </div>
+        </a>`).join('');
+    }
+
+    async function start() {
+      const s = App.getSession();
+      if (!s || !s.token) {
+        show('authView');
+        try { const info = await App.call('appInfo'); $('codeBox').classList.toggle('hidden', !info.signupCodeRequired); }
+        catch (e) { err('liErr', e.message); }
+        return;
+      }
+      show('loading');
+      try {
+        const events = await App.call('listEvents', {}, { auth: true });
+        $('userName').textContent = s.user.name;
+        $('userBox').classList.remove('hidden');
+        render(events);
+        show('dashView');
+      } catch (e) {
+        if (!App.getSession()) return start(); // session expired
+        show('dashView');
+        $('eventsList').innerHTML = '<div class="card form-error">' + App.esc(e.message) + '</div>';
+      }
+    }
+
+    start();
+  })();
+  </script>
+</body>
+</html>

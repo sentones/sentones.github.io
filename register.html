@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Register</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="wrap narrow">
+    <div id="loading" class="spinner"></div>
+
+    <div id="notFound" class="card empty hidden">
+      <h2>Event not found</h2>
+      <p id="notFoundMsg">This registration link is not valid. Please check it with the organizer.</p>
+    </div>
+
+    <section id="formView" class="hidden">
+      <div class="hero">
+        <div class="org" id="orgName"></div>
+        <h1 id="evTitle"></h1>
+        <div class="meta"><span id="evDate"></span><span id="evVenue"></span></div>
+      </div>
+      <div class="card">
+        <p id="evDesc" class="muted" style="white-space:pre-line"></p>
+        <div id="closedNote" class="form-error hidden">Registration for this event is closed.</div>
+        <form id="regForm" novalidate>
+          <label for="name">Full name</label>
+          <input id="name" type="text" autocomplete="name" required>
+
+          <label for="email">Email address</label>
+          <input id="email" type="email" autocomplete="email" inputmode="email" placeholder="you@example.com">
+
+          <label for="phone">Phone number</label>
+          <input id="phone" type="tel" autocomplete="tel" inputmode="tel" placeholder="0803 123 4567">
+          <div class="hint">Give your email, your phone number, or both. With an email, we'll also send your code there.</div>
+
+          <div id="modeBox" class="hidden">
+            <label>How will you attend?</label>
+            <div class="choice">
+              <label><input type="radio" name="mode" value="live" checked><span>In person<br><span class="muted small">At the venue</span></span></label>
+              <label><input type="radio" name="mode" value="stream"><span>Online<br><span class="muted small">Watch the stream</span></span></label>
+            </div>
+          </div>
+
+          <div id="formError" class="form-error hidden"></div>
+          <button class="btn block" id="submitBtn" type="submit">Register</button>
+        </form>
+      </div>
+    </section>
+
+    <section id="doneView" class="hidden">
+      <div class="card ticket">
+        <div class="tick">✓</div>
+        <h1 id="doneTitle">You're registered!</h1>
+        <p class="muted" id="doneSub"></p>
+        <div class="muted small" style="letter-spacing:.1em">YOUR CODE</div>
+        <div class="bigcode" id="code"></div>
+        <div class="qr-box" id="qr"></div>
+        <p><b>Take a screenshot of this page.</b> Show the code or QR at the entrance on the day.</p>
+        <p class="muted small" id="emailNote"></p>
+        <div id="streamNote" class="hidden"><p>Stream link: <a id="streamLink" target="_blank" rel="noopener"></a></p></div>
+        <div class="row" style="justify-content:center">
+          <button class="btn ghost" id="saveQr">Save QR image</button>
+          <button class="btn ghost hidden" id="resendBtn">Email my code again</button>
+        </div>
+      </div>
+      <p class="muted small" style="text-align:center"><a href="#" id="again">Register someone else</a></p>
+    </section>
+  </main>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+  <script>
+  (function () {
+    const $ = id => document.getElementById(id);
+    const eventId = App.param('e');
+    let event = null, lastCode = '';
+
+    function show(id) {
+      ['loading', 'notFound', 'formView', 'doneView'].forEach(x => $(x).classList.toggle('hidden', x !== id));
+    }
+
+    async function load() {
+      if (!eventId) return show('notFound');
+      try {
+        event = await App.call('getPublicEvent', { eventId });
+      } catch (e) {
+        $('notFoundMsg').textContent = e.message;
+        return show('notFound');
+      }
+      document.title = 'Register: ' + event.title;
+      $('orgName').textContent = event.orgName || '';
+      $('evTitle').textContent = event.title;
+      $('evDate').textContent = event.date ? '📅 ' + App.fmtDate(event.date) : '';
+      $('evVenue').textContent = event.venue ? '📍 ' + event.venue : '';
+      $('evDesc').textContent = event.description || '';
+      $('evDesc').classList.toggle('hidden', !event.description);
+      $('modeBox').classList.toggle('hidden', !event.streaming);
+      if (event.status !== 'open') {
+        $('closedNote').classList.remove('hidden');
+        $('regForm').classList.add('hidden');
+      }
+      show('formView');
+    }
+
+    $('regForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      const err = $('formError');
+      err.classList.add('hidden');
+      const name = $('name').value.trim();
+      const email = $('email').value.trim();
+      const phone = $('phone').value.trim();
+      const modeEl = document.querySelector('input[name=mode]:checked');
+      if (!name) return showErr('Please enter your name.');
+      if (!email && !phone) return showErr('Please enter your email address or phone number.');
+      const btn = $('submitBtn');
+      App.busy(btn, true, 'Registering…');
+      try {
+        const r = await App.call('register', {
+          eventId, name, email, phone, mode: event.streaming && modeEl ? modeEl.value : 'live'
+        });
+        done(r);
+      } catch (ex) {
+        showErr(ex.message);
+      } finally {
+        App.busy(btn, false);
+      }
+    });
+
+    function showErr(m) { const el = $('formError'); el.textContent = m; el.classList.remove('hidden'); }
+
+    function done(r) {
+      lastCode = r.code;
+      $('doneTitle').textContent = r.alreadyRegistered ? 'You were already registered' : "You're registered!";
+      $('doneSub').textContent = r.name + ' · ' + (r.mode === 'stream' ? 'Attending online' : 'Attending in person') + ' · ' + event.title;
+      $('code').textContent = r.code;
+      App.qr($('qr'), r.code, 200);
+      const notes = {
+        sent: 'We have also emailed this code to you. Check your spam folder if you can\'t find it.',
+        queued: 'We will email this code to you within a few hours. Please screenshot it now.',
+        failed: 'We could not email this address, so please screenshot this code.',
+        pending: 'We will email this code to you shortly.'
+      };
+      $('emailNote').textContent = r.hasEmail ? (notes[r.emailStatus] || '') : '';
+      $('resendBtn').classList.toggle('hidden', !(r.alreadyRegistered && r.hasEmail));
+      $('streamNote').classList.toggle('hidden', !r.streamLink);
+      if (r.streamLink) { $('streamLink').href = r.streamLink; $('streamLink').textContent = r.streamLink; }
+      show('doneView');
+      window.scrollTo(0, 0);
+    }
+
+    $('saveQr').addEventListener('click', () => {
+      App.download(App.qrPoster(lastCode, event.title, 'Code: ' + lastCode), 'my-code-' + lastCode + '.png');
+    });
+
+    $('resendBtn').addEventListener('click', async () => {
+      const b = $('resendBtn');
+      App.busy(b, true, 'Sending…');
+      try {
+        const r = await App.call('resendCode', { eventId, code: lastCode });
+        App.toast(r.emailStatus === 'sent' ? 'Code sent to your email' : 'Email will be sent later today', 'ok');
+      } catch (e) { App.toast(e.message, 'bad'); }
+      finally { App.busy(b, false); }
+    });
+
+    $('again').addEventListener('click', e => {
+      e.preventDefault();
+      $('regForm').reset();
+      show('formView');
+    });
+
+    load();
+  })();
+  </script>
+</body>
+</html>

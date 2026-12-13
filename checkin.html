@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Check-in</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-in">
+      <a class="brand" href="index.html" data-app-name>Event Check-in</a>
+      <a class="btn ghost sm" id="backLink">← Event</a>
+    </div>
+  </header>
+
+  <main class="wrap narrow">
+    <div id="loading" class="spinner"></div>
+    <div id="loadErr" class="card form-error hidden"></div>
+
+    <section id="view" class="hidden">
+      <h1 id="title"></h1>
+      <p class="muted" id="sub"></p>
+
+      <div class="stats">
+        <div class="stat accent"><b id="nPresent">0</b><span>Checked in</span></div>
+        <div class="stat"><b id="nExpected">0</b><span>Registered (in person)</span></div>
+      </div>
+
+      <div class="card">
+        <form id="form" class="checkin-input">
+          <input id="q" type="text" placeholder="Email, phone or code" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <button class="btn" id="goBtn">Check in</button>
+        </form>
+        <div class="row" style="margin-top:12px">
+          <button class="btn ghost" id="scanBtn" type="button">📷 Scan QR code</button>
+        </div>
+        <div id="reader" class="hidden"></div>
+        <div id="result" class="hidden"></div>
+      </div>
+
+      <div class="card">
+        <h3>Checked in on this device</h3>
+        <ul class="recent" id="recent"><li class="muted">No one yet.</li></ul>
+      </div>
+    </section>
+  </main>
+
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+  <script>
+  (function () {
+    const $ = id => document.getElementById(id);
+    const eventId = App.param('e');
+    const recent = [];
+    let scanner = null, scanning = false, busy = false, lastScan = '', lastScanAt = 0;
+
+    if (!App.getSession()) { location.href = App.url('index.html', { next: 'checkin.html?e=' + eventId }); return; }
+    $('backLink').href = App.url('event.html', { e: eventId });
+
+    function setStats(s) {
+      $('nPresent').textContent = s.present;
+      $('nExpected').textContent = s.live;
+    }
+
+    async function load() {
+      try {
+        const d = await App.call('getEvent', { eventId }, { auth: true });
+        document.title = 'Check-in · ' + d.event.title;
+        $('title').textContent = d.event.title;
+        $('sub').textContent = [App.fmtDate(d.event.date), d.event.venue].filter(Boolean).join(' · ');
+        setStats(d.stats);
+        $('loading').classList.add('hidden');
+        $('view').classList.remove('hidden');
+        $('q').focus();
+      } catch (e) {
+        $('loading').classList.add('hidden');
+        $('loadErr').textContent = e.message; $('loadErr').classList.remove('hidden');
+      }
+    }
+
+    function showResult(kind, html) {
+      const el = $('result');
+      el.className = 'result ' + kind;
+      el.innerHTML = html;
+    }
+
+    async function check(query) {
+      query = String(query || '').trim();
+      if (!query || busy) return;
+      busy = true;
+      App.busy($('goBtn'), true, '…');
+      showResult('warn', '<div class="muted">Checking…</div>');
+      try {
+        const r = await App.call('checkIn', { eventId, query }, { auth: true });
+        setStats(r.stats);
+        if (!r.found) {
+          showResult('bad', `<div class="big">✗ Not registered</div><p style="margin:6px 0 0">No registration found for <b>${App.esc(query)}</b>. Check the spelling, or try their phone number or code.</p>`);
+          buzz([80, 60, 80]);
+        } else {
+          const reg = r.reg;
+          const online = reg.mode === 'stream'
+            ? '<p style="margin:8px 0 0"><span class="chip stream">Registered to watch online</span> They came in person instead.</p>' : '';
+          if (r.already) {
+            showResult('warn', `<div class="big">⚠ Already checked in</div><p style="margin:6px 0 0"><b>${App.esc(reg.name)}</b> was checked in at ${App.esc(App.fmtTime(reg.checked_in_at))}${reg.checked_in_by ? ' by ' + App.esc(reg.checked_in_by) : ''}.</p>${online}`);
+            buzz([60, 40, 60]);
+          } else {
+            showResult('ok', `<div class="big">✓ Welcome, ${App.esc(reg.name)}</div><p style="margin:6px 0 0" class="muted">Code ${App.esc(reg.code)} · ${App.esc(reg.email || reg.phone)}</p>${online}`);
+            recent.unshift({ name: reg.name, time: reg.checked_in_at });
+            renderRecent();
+            buzz(120);
+          }
+        }
+        $('q').value = '';
+      } catch (e) {
+        showResult('bad', `<div class="big">Could not check in</div><p style="margin:6px 0 0">${App.esc(e.message)}</p>`);
+      } finally {
+        busy = false;
+        App.busy($('goBtn'), false);
+        if (!scanning) $('q').focus();
+      }
+    }
+
+    function buzz(p) { try { navigator.vibrate && navigator.vibrate(p); } catch (e) {} }
+
+    function renderRecent() {
+      $('recent').innerHTML = recent.slice(0, 30).map(x =>
+        `<li><span>${App.esc(x.name)}</span><span class="muted small">${App.esc(App.fmtTime(x.time))}</span></li>`).join('');
+    }
+
+    $('form').addEventListener('submit', e => { e.preventDefault(); check($('q').value); });
+
+    // QR scanning
+    $('scanBtn').addEventListener('click', async () => {
+      if (scanning) return stopScan();
+      if (typeof Html5Qrcode === 'undefined') return App.toast('The scanner could not load. Type the code instead.', 'bad');
+      $('reader').classList.remove('hidden');
+      scanner = scanner || new Html5Qrcode('reader');
+      try {
+        await scanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: { width: 240, height: 240 } }, onScan, () => {});
+        scanning = true;
+        $('scanBtn').textContent = '■ Stop scanning';
+      } catch (e) {
+        $('reader').classList.add('hidden');
+        App.toast('Could not open the camera. Allow camera access, or type the code.', 'bad');
+      }
+    });
+
+    function onScan(text) {
+      const now = Date.now();
+      if (busy || (text === lastScan && now - lastScanAt < 4000)) return; // ignore repeat reads of the same code
+      lastScan = text; lastScanAt = now;
+      check(text);
+    }
+
+    async function stopScan() {
+      try { if (scanner && scanning) await scanner.stop(); } catch (e) {}
+      scanning = false;
+      $('reader').classList.add('hidden');
+      $('scanBtn').textContent = '📷 Scan QR code';
+    }
+
+    load();
+  })();
+  </script>
+</body>
+</html>
